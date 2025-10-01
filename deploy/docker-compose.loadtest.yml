@@ -1,0 +1,102 @@
+version: '3.9'
+
+# Load test configuration - spawns many agent replicas
+# Usage: docker compose -f docker-compose.loadtest.yml up --scale agent=1000
+
+services:
+  nats:
+    image: nats:2.10-alpine
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    command: ["-js", "-m", "8222"]
+    networks:
+      - aegismesh
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9095:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    networks:
+      - aegismesh
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
+    networks:
+      - aegismesh
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: services/gateway/Dockerfile
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    environment:
+      - NATS_URL=nats://nats:4222
+      - NATS_USER=aegismesh
+      - NATS_PASS=aegismesh
+      - RUST_LOG=info
+    depends_on:
+      - nats
+    networks:
+      - aegismesh
+
+  gateway-cors:
+    image: nginx:alpine
+    ports:
+      - "8081:80"
+    volumes:
+      - ./nginx.cors.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - gateway
+    networks:
+      - aegismesh
+
+  ui:
+    build:
+      context: ..
+      dockerfile: ui/operator/Dockerfile
+      args:
+        VITE_GATEWAY_URL: ${VITE_GATEWAY_URL}
+        VITE_MAPBOX_TOKEN: ${VITE_MAPBOX_TOKEN}
+    ports:
+      - "5173:80"
+    depends_on:
+      - gateway-cors
+    networks:
+      - aegismesh
+
+  # Scalable agent - use --scale agent=1000
+  agent:
+    build:
+      context: ..
+      dockerfile: services/agent/Dockerfile
+    environment:
+      - UNIT_ID=UNIT-${HOSTNAME}
+      - NATS_URL=nats://nats:4222
+      - NATS_USER=aegismesh
+      - NATS_PASS=aegismesh
+      - RUST_LOG=warn  # Reduce log noise with many agents
+      - METRICS_PORT=9091
+    depends_on:
+      - nats
+    networks:
+      - aegismesh
+
+networks:
+  aegismesh:
+    driver: bridge

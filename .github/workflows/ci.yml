@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [agent, gateway]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/${{ matrix.service }}
+
+      - name: Install protoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Check formatting
+        working-directory: services/${{ matrix.service }}
+        run: cargo fmt --check
+
+      - name: Run clippy
+        working-directory: services/${{ matrix.service }}
+        run: cargo clippy -- -D warnings
+
+      - name: Run tests
+        working-directory: services/${{ matrix.service }}
+        run: cargo test
+
+      - name: Build release
+        working-directory: services/${{ matrix.service }}
+        run: cargo build --release
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ui/operator/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ui/operator
+        run: npm ci
+
+      - name: Run tests
+        working-directory: ui/operator
+        run: npm test
+
+      - name: Build UI
+        working-directory: ui/operator
+        run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [agent, gateway, ui]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ${{ matrix.service == 'ui' && 'ui/operator/Dockerfile' || format('services/{0}/Dockerfile', matrix.service) }}
+          push: false
+          tags: aegismesh-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Uncomment to push to registry
+      # - name: Login to registry
+      #   uses: docker/login-action@v3
+      #   with:
+      #     registry: ghcr.io
+      #     username: ${{ github.actor }}
+      #     password: ${{ secrets.GITHUB_TOKEN }}
+      #
+      # - name: Push image
+      #   uses: docker/build-push-action@v5
+      #   with:
+      #     context: .
+      #     file: ${{ matrix.service == 'ui' && 'ui/operator/Dockerfile' || format('services/{0}/Dockerfile', matrix.service) }}
+      #     push: true
+      #     tags: ghcr.io/${{ github.repository }}/aegismesh-${{ matrix.service }}:${{ github.sha }}
